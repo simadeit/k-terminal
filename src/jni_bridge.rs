@@ -16,7 +16,7 @@ use crate::presets::{metric_guide, KR_BOARD, MACRO_CRYPTO_BOARD, US_BOARD};
 use crate::providers::fundamentals::Fundamentals;
 use crate::providers::yahoo::{resolve_session_open, YahooExtraMeta};
 use crate::providers::{FreePublicProvider, MarketDataProvider};
-use crate::search::{dictionary, search_symbols};
+use crate::search::{lookup_kr_name, search_symbols};
 use crate::signals::{compute_signals, Signals};
 use crate::themes::{compute_theme_summaries, ThemeSummary};
 
@@ -388,11 +388,11 @@ pub fn fetch_detail_json_str(symbol: &str, range: &str) -> String {
     let sym = symbol.trim();
     let rng = if range.trim().is_empty() { "1D" } else { range.trim() };
 
-    let entry_opt = dictionary()
+    // 프리셋/EXTRA 사전 → 코스피·코스닥 마스터 순으로 한글명 조회 (없으면 심볼 그대로)
+    let name_ko = lookup_kr_name(sym).unwrap_or(sym);
+    let source = crate::search::dictionary()
         .into_iter()
-        .find(|e| e.symbol.eq_ignore_ascii_case(sym));
-    let name_ko = entry_opt.map(|e| e.name_ko).unwrap_or(sym);
-    let source = entry_opt
+        .find(|e| e.symbol.eq_ignore_ascii_case(sym))
         .map(|e| e.source)
         .unwrap_or_else(|| {
             if sym.to_ascii_uppercase().starts_with("KRW-") {
