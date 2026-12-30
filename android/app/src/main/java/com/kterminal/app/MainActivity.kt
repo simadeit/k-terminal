@@ -278,6 +278,8 @@ class MainActivity : AppCompatActivity() {
     private var newsMode = NewsMode.ALL
     private var selectedSymbol = "TSLA"
     private var selectedNameKo = "테슬라"
+    /** 사용자가 검색·보드 탭 등으로 종목을 직접 골랐으면 true. 보드 밖 종목도 자동 갱신 때 유지한다. */
+    private var userPickedSymbol = false
     private var gpRange = "1D"
     private var gpChartZoomed = false
     private var lastStatusStateText = ""
@@ -929,6 +931,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectSymbol(symbol: String, nameKo: String) {
+        userPickedSymbol = true
         selectedSymbol = symbol
         selectedNameKo = nameKo
         weiAdapter.setSelectedSymbol(symbol)
@@ -1056,10 +1059,24 @@ class MainActivity : AppCompatActivity() {
             marketHeadlines = data.headlines
         }
 
-        val current = allQuotesBySymbol[selectedSymbol.uppercase(Locale.US)]
-            ?: usQuotes.firstOrNull()
-            ?: krQuotes.firstOrNull()
-            ?: macroQuotes.firstOrNull()
+        // 선택 종목 결정은 SelectionResolver 한 곳에서만 한다(보드 밖 사용자 선택 유지).
+        val boardSymbols = ArrayList<String>(usQuotes.size + krQuotes.size + macroQuotes.size)
+        for (q in usQuotes) boardSymbols.add(q.symbol)
+        for (q in krQuotes) boardSymbols.add(q.symbol)
+        for (q in macroQuotes) boardSymbols.add(q.symbol)
+        val defaultSymbol = usQuotes.firstOrNull()?.symbol
+            ?: krQuotes.firstOrNull()?.symbol
+            ?: macroQuotes.firstOrNull()?.symbol
+        val resolvedSymbol = resolveSelectedSymbol(selectedSymbol, userPickedSymbol, boardSymbols, defaultSymbol)
+        val current = resolvedSymbol?.let { allQuotesBySymbol[it.uppercase(Locale.US)] }
+        val keptOffBoard = resolvedSymbol != null && current == null
+        if (keptOffBoard) {
+            // 보드에 없는 사용자 선택 종목: 선택은 유지하고, 시세·차트는 아래 단일 종목 상세 조회로 갱신한다.
+            selectedSymbol = resolvedSymbol!!
+            tvGpSymbol.text = selectedSymbol
+            if (selectedNameKo.isNotEmpty()) tvGpName.text = selectedNameKo
+            updateFnPinButton()
+        }
         if (current != null) {
             selectedSymbol = current.symbol
             selectedNameKo = current.nameKo
@@ -1086,9 +1103,9 @@ class MainActivity : AppCompatActivity() {
         }
         evaluateLocalAlertsAsync()
 
-        if (current != null) {
+        if (current != null || keptOffBoard) {
             val nowMs = System.currentTimeMillis()
-            if (!current.symbol.equals(lastDetailSymbol, ignoreCase = true) ||
+            if (!selectedSymbol.equals(lastDetailSymbol, ignoreCase = true) ||
                 gpRange != lastDetailRange ||
                 (nowMs - lastDetailFetchMs) >= 60_000L
             ) {
