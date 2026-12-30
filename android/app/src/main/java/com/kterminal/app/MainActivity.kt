@@ -823,9 +823,10 @@ class MainActivity : AppCompatActivity() {
         btnGpLensDetail.setOnClickListener(openGpLensDetail)
         btnGpLensSource.setOnClickListener {
             val preset = gpLensPresets.getOrNull(gpLensIndex) ?: return@setOnClickListener
-            if (preset.sourceUrl.isNotEmpty()) {
+            val sourceUrl = ExternalLink.httpsOnly(preset.sourceUrl)
+            if (sourceUrl != null) {
                 try {
-                    startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(preset.sourceUrl)))
+                    startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(sourceUrl)))
                 } catch (_: Exception) {
                 }
             }
@@ -1747,7 +1748,8 @@ class MainActivity : AppCompatActivity() {
             applyToggleStyle(btnKrwMode, true)
             weiAdapter.setKrwMode(true, usdKrwRate)
         }
-        val demoAlert = intent.getStringExtra("extra_demo_alert")
+        // QA 전용 extra는 디버그 빌드에서만 처리 (P2-3)
+        val demoAlert = if (BuildConfig.DEBUG) intent.getStringExtra("extra_demo_alert") else null
         if (!demoAlert.isNullOrBlank()) {
             showAlertBanner(demoAlert.replace("_", " "))
         }
@@ -1790,7 +1792,8 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val burst = intent.getIntExtra("extra_qa_burst", 0)
+        // QA 전용 extra는 디버그 빌드에서만 처리하고 반복 횟수를 제한 (P2-3)
+        val burst = if (BuildConfig.DEBUG) intent.getIntExtra("extra_qa_burst", 0).coerceAtMost(MAX_QA_BURST) else 0
         if (burst > 0) {
             for (i in 0 until burst) {
                 mainHandler.postDelayed({
@@ -2763,5 +2766,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val ZOOM_STATUS_HINT = "드래그: 이동 · 길게: 수치 · 더블탭: 1×"
+        // 디버그 QA 버스트(extra_qa_burst) 최대 반복 횟수
+        private const val MAX_QA_BURST = 5
     }
 }

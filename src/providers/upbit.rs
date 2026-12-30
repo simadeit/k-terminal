@@ -109,8 +109,31 @@ pub fn parse_upbit_candles(json: &str) -> Result<Vec<Candle>, KtermError> {
     Ok(candles)
 }
 
+/// 쿼리 값 percent-encoding (RFC 3986 unreserved 외 전부, P3-4).
+fn encode_query_value(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+/// 티커 조회용 markets 쿼리 값. 각 마켓을 인코딩한 뒤 쉼표로 잇는다.
+fn upbit_markets_query(markets: &[&str]) -> String {
+    markets
+        .iter()
+        .map(|m| encode_query_value(m))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// 업비트 캔들 URL. 1회 호출 상한 200봉을 넘기지 않는다.
 pub fn upbit_candles_url(market: &str, range: &str) -> String {
+    let market = encode_query_value(market);
+    let market = market.as_str();
     match range.to_ascii_uppercase().as_str() {
         "1D" => format!("https://api.upbit.com/v1/candles/minutes/60?market={market}&count=24"),
         "1W" => format!("https://api.upbit.com/v1/candles/minutes/240?market={market}&count=30"),
@@ -141,7 +164,9 @@ pub async fn fetch_upbit_candles(
         return Err(KtermError::Parse(format!("HTTP error: {}", resp.status())));
     }
 
-    let body = resp.text().await.map_err(|e| KtermError::Parse(e.to_string()))?;
+    let body = super::body_limit::read_body_capped(resp, super::body_limit::MAX_UPBIT_BYTES)
+        .await
+        .map_err(|e| KtermError::Parse(e.to_string()))?;
     let candles = parse_upbit_candles(&body)?;
     let points = candles
         .iter()
@@ -154,7 +179,7 @@ pub async fn fetch_upbit_candles(
 }
 
 pub async fn fetch_upbit(client: &reqwest::Client, markets: &[&str]) -> Result<Vec<Quote>, KtermError> {
-    let query = markets.join(",");
+    let query = upbit_markets_query(markets);
     let url = format!("{}?markets={}", UPBIT_TICKER_URL, query);
 
     let resp = client
@@ -168,7 +193,9 @@ pub async fn fetch_upbit(client: &reqwest::Client, markets: &[&str]) -> Result<V
         return Err(KtermError::Parse(format!("HTTP error: {}", resp.status())));
     }
 
-    let body = resp.text().await.map_err(|e| KtermError::Parse(e.to_string()))?;
+    let body = super::body_limit::read_body_capped(resp, super::body_limit::MAX_UPBIT_BYTES)
+        .await
+        .map_err(|e| KtermError::Parse(e.to_string()))?;
     let mut quotes = parse_upbit_ticker(&body)?;
 
     // Upbit 3개 코인의 최근 16개 시간봉 종가를 병렬로 가져와 고밀도 스파크라인 채우기 (실패 시 기존 fallback 유지)
@@ -264,6 +291,25 @@ mod tests {
         assert_eq!(
             upbit_candles_url("KRW-BTC", "BOARD"),
             "https://api.upbit.com/v1/candles/minutes/60?market=KRW-BTC&count=16"
+        );
+    }
+}
+
+#[cfg(test)]
+mod market_encoding_tests {
+    use super::*;
+
+    #[test]
+    fn market_query_values_are_percent_encoded() {
+        assert_eq!(
+            upbit_candles_url("KRW-BTC", "1D"),
+            "https://api.upbit.com/v1/candles/minutes/60?market=KRW-BTC&count=24"
+        );
+        let u = upbit_candles_url("KRW-BTC&count=1 x", "MAX");
+        assert_eq!(u, "https://api.upbit.com/v1/candles/months?market=KRW-BTC%26count%3D1%20x&count=200");
+        assert_eq!(
+            upbit_markets_query(&["KRW-BTC", "KRW-ETH", "A,B"]),
+            "KRW-BTC,KRW-ETH,A%2CB"
         );
     }
 }

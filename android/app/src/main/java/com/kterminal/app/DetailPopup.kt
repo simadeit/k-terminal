@@ -61,8 +61,8 @@ object DetailPopup {
     private fun color(a: Activity, id: Int) = ContextCompat.getColor(a, id)
 
     private fun openUrl(a: Activity, url: String): Boolean {
-        val trimmed = url.trim()
-        if (trimmed.isEmpty()) return false
+        // https 외 스킴은 조용히 무시 (P2-4). 새 안내 문구 없음.
+        val trimmed = ExternalLink.httpsOnly(url) ?: return false
         return try {
             a.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)))
             true

@@ -177,7 +177,7 @@ async fn fetch_naver_overseas(client: &reqwest::Client, symbol: &str) -> Fundame
             .await;
         if let Ok(r) = resp {
             if r.status().is_success() {
-                if let Ok(body) = r.text().await {
+                if let Ok(body) = super::body_limit::read_body_capped(r, super::body_limit::MAX_FUNDAMENTALS_BYTES).await {
                     let parsed = parse_naver_integration(&body);
                     if !parsed.is_empty() {
                         return parsed;
@@ -249,7 +249,9 @@ async fn get_yahoo_cookie_crumb(client: &reqwest::Client) -> Option<(String, Str
     if !crumb_resp.status().is_success() {
         return None;
     }
-    let crumb = crumb_resp.text().await.ok()?.trim().to_string();
+    let crumb = super::body_limit::read_body_capped(crumb_resp, super::body_limit::MAX_CRUMB_BYTES)
+        .await
+        .ok()?.trim().to_string();
     if crumb.is_empty() || crumb.starts_with('<') {
         return None;
     }
@@ -260,6 +262,24 @@ async fn get_yahoo_cookie_crumb(client: &reqwest::Client) -> Option<(String, Str
     Some((cookie_header, crumb))
 }
 
+/// Yahoo quoteSummary URL. 경로의 심볼과 crumb은 percent-encoding 한다 (P3-4).
+fn quote_summary_url(host: &str, symbol: &str, crumb: Option<&str>) -> String {
+    let encoded_symbol = encode_query_param(symbol);
+    let encoded_symbol = encoded_symbol.as_str();
+    match crumb {
+        Some(crumb) => format!(
+            "https://{}/v10/finance/quoteSummary/{}?modules=defaultKeyStatistics,summaryDetail,price&crumb={}",
+            host,
+            encoded_symbol,
+            encode_query_param(crumb)
+        ),
+        None => format!(
+            "https://{}/v10/finance/quoteSummary/{}?modules=defaultKeyStatistics,summaryDetail,price",
+            host, encoded_symbol
+        ),
+    }
+}
+
 async fn fetch_yahoo_quote_summary_fallback(
     client: &reqwest::Client,
     symbol: &str,
@@ -268,19 +288,7 @@ async fn fetch_yahoo_quote_summary_fallback(
     let hosts = ["query2.finance.yahoo.com", "query1.finance.yahoo.com"];
 
     for host in hosts {
-        let url = match &auth {
-            Some((_, crumb)) => format!(
-                "https://{}/v10/finance/quoteSummary/{}?modules=defaultKeyStatistics,summaryDetail,price&crumb={}",
-                host,
-                symbol,
-                encode_query_param(crumb)
-            ),
-            None => format!(
-                "https://{}/v10/finance/quoteSummary/{}?modules=defaultKeyStatistics,summaryDetail,price",
-                host, symbol
-            ),
-        };
-
+        let url = quote_summary_url(host, symbol, auth.as_ref().map(|(_, c)| c.as_str()));
         let mut req = client
             .get(&url)
             .header("User-Agent", DESKTOP_UA)
@@ -291,7 +299,7 @@ async fn fetch_yahoo_quote_summary_fallback(
 
         if let Ok(resp) = req.send().await {
             if resp.status().is_success() {
-                if let Ok(body) = resp.text().await {
+                if let Ok(body) = super::body_limit::read_body_capped(resp, super::body_limit::MAX_FUNDAMENTALS_BYTES).await {
                     let parsed = parse_yahoo_quote_summary(&body);
                     if !parsed.is_empty() {
                         return parsed;
@@ -320,7 +328,7 @@ pub async fn fetch_fundamentals(client: &reqwest::Client, symbol: &str) -> Funda
             .send()
             .await
         {
-            Ok(resp) if resp.status().is_success() => match resp.text().await {
+            Ok(resp) if resp.status().is_success() => match super::body_limit::read_body_capped(resp, super::body_limit::MAX_FUNDAMENTALS_BYTES).await {
                 Ok(body) => parse_naver_integration(&body),
                 Err(_) => Fundamentals::default(),
             },
@@ -464,5 +472,18 @@ mod tests {
         assert_eq!(extract_kr_code("005930.KS"), Some("005930"));
         assert_eq!(extract_kr_code("TSLA"), None);
         assert_eq!(extract_kr_code("^KS11"), None);
+    }
+}
+
+#[cfg(test)]
+mod symbol_encoding_tests {
+    use super::*;
+
+    #[test]
+    fn quote_summary_symbol_is_percent_encoded_in_path() {
+        assert_eq!(quote_summary_url("query1.finance.yahoo.com", "AAPL", Some("abc")),
+            "https://query1.finance.yahoo.com/v10/finance/quoteSummary/AAPL?modules=defaultKeyStatistics,summaryDetail,price&crumb=abc");
+        assert_eq!(quote_summary_url("query2.finance.yahoo.com", "BRK/B?x=1", None),
+            "https://query2.finance.yahoo.com/v10/finance/quoteSummary/BRK%2FB%3Fx%3D1?modules=defaultKeyStatistics,summaryDetail,price");
     }
 }
