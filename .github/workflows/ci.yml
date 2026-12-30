@@ -40,3 +40,6 @@ jobs:
 
       - name: Hot-path removeAllViews guard
         run: bash .github/scripts/guard_remove_all_views.sh
+
+      - name: Selection resolver wiring guard
+        run: bash .github/scripts/guard_selection_resolver.sh
