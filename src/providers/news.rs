@@ -463,7 +463,7 @@ async fn fetch_rss_cached(
         .send()
         .await
     {
-        Ok(resp) if resp.status().is_success() => match resp.text().await {
+        Ok(resp) if resp.status().is_success() => match super::body_limit::read_body_capped(resp, super::body_limit::MAX_NEWS_BYTES).await {
             Ok(xml) => parse_rss_items(&xml, max_items),
             Err(_) => vec![],
         },

@@ -303,7 +303,9 @@ pub async fn fetch_yahoo_chart(
         )));
     }
 
-    let body = resp.text().await.map_err(|e| KtermError::Parse(e.to_string()))?;
+    let body = super::body_limit::read_body_capped(resp, super::body_limit::MAX_YAHOO_CHART_BYTES)
+        .await
+        .map_err(|e| KtermError::Parse(e.to_string()))?;
     let chart = parse_yahoo_chart(&body, symbol, name_ko)?;
     if let Some(pc) = extract_explicit_prev_close(&body) {
         cache_prev_close(symbol, pc);
@@ -464,7 +466,9 @@ pub async fn fetch_yahoo_chart_range(
         return Err(KtermError::Parse(format!("HTTP error: {}", resp.status())));
     }
 
-    let body = resp.text().await.map_err(|e| KtermError::Parse(e.to_string()))?;
+    let body = super::body_limit::read_body_capped(resp, super::body_limit::MAX_YAHOO_CHART_BYTES)
+        .await
+        .map_err(|e| KtermError::Parse(e.to_string()))?;
     let mut chart = parse_yahoo_chart(&body, symbol, name_ko)?;
     if let Some(pc) = extract_explicit_prev_close(&body) {
         cache_prev_close(symbol, pc);

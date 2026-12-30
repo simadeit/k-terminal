@@ -9,3 +9,9 @@ android/app/src/main/jniLibs/
 .DS_Store
 .cargo/config.toml
 *.so
+*.jks
+*.keystore
+keystore.properties
+.env*
+local.properties
+*.pem

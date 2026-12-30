@@ -1,4 +1,5 @@
 use std::sync::OnceLock;
+pub mod body_limit;
 pub mod fundamentals;
 pub mod article_preview;
 pub mod news;
@@ -40,7 +41,9 @@ impl FreePublicProvider {
         if let Some(c) = HTTP_CLIENT.get() {
             return Ok(Self { client: c.clone() });
         }
-        let client = reqwest::Client::builder().build()?;
+        let client = reqwest::Client::builder()
+            .connect_timeout(body_limit::CONNECT_TIMEOUT)
+            .build()?;
         let _ = HTTP_CLIENT.set(client.clone());
         Ok(Self { client })
     }
@@ -75,3 +78,6 @@ impl MarketDataProvider for FreePublicProvider {
         fundamentals::fetch_fundamentals(&self.client, symbol).await
     }
 }
+
+#[cfg(test)]
+mod body_limit_tests;

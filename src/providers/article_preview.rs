@@ -462,12 +462,97 @@ pub fn extract_excerpt(html: &str) -> Option<(String, &'static str)> {
     None
 }
 
+/// 미리보기 요청 대상 허용 여부 (P2-2, CWE-319/918): https 전용이며
+/// localhost·사설/루프백/링크로컬/CGNAT 등 비공개 IP 리터럴은 차단한다.
+/// DNS 이름으로 해석되는 내부 주소까지는 막지 못한다(IP 리터럴·localhost 한정).
+fn preview_url_allowed(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    if let Some(inner) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        return inner
+            .parse::<std::net::Ipv6Addr>()
+            .map(ipv6_is_public)
+            .unwrap_or(false);
+    }
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        return ipv4_is_public(ip);
+    }
+    let d = host.trim_end_matches('.').to_ascii_lowercase();
+    !(d.is_empty() || d == "localhost" || d.ends_with(".localhost"))
+}
+
+fn ipv4_is_public(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    !(ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || ip.is_documentation()
+        || o[0] == 0
+        // 100.64.0.0/10 (CGNAT)
+        || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        // 192.0.0.0/24, 198.18.0.0/15 (벤치마크)
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+        || (o[0] == 198 && (o[1] & 0xfe) == 18)
+        // 240.0.0.0/4 예약
+        || o[0] >= 240)
+}
+
+fn ipv6_is_public(ip: std::net::Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return ipv4_is_public(v4);
+    }
+    let seg = ip.segments();
+    !(ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        // fe80::/10 링크로컬
+        || (seg[0] & 0xffc0) == 0xfe80
+        // fc00::/7 유니크 로컬
+        || (seg[0] & 0xfe00) == 0xfc00)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RedirectDecision {
+    Follow,
+    Blocked,
+    TooMany,
+}
+
+/// `previous_len`은 지금까지 요청한 URL 수(최초 URL 포함). 기존 limited(5)와 같은 횟수 제한.
+fn redirect_decision(next: &str, previous_len: usize) -> RedirectDecision {
+    if previous_len > MAX_REDIRECTS {
+        RedirectDecision::TooMany
+    } else if !preview_url_allowed(next) {
+        RedirectDecision::Blocked
+    } else {
+        RedirectDecision::Follow
+    }
+}
+
 fn preview_client() -> Option<&'static reqwest::Client> {
     static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
             reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
+                .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                    let prev = attempt.previous().len();
+                    match redirect_decision(attempt.url().as_str(), prev) {
+                        RedirectDecision::Follow => attempt.follow(),
+                        RedirectDecision::Blocked => attempt.stop(),
+                        RedirectDecision::TooMany => attempt.error("too many redirects"),
+                    }
+                }))
+                .connect_timeout(super::body_limit::CONNECT_TIMEOUT)
                 .timeout(PREVIEW_TIMEOUT)
                 .build()
                 .ok()
@@ -530,7 +615,7 @@ async fn fetch_preview(url: &str) -> ArticlePreview {
 
 pub async fn get_article_preview(url: &str) -> ArticlePreview {
     let url = url.trim();
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
+    if !preview_url_allowed(url) {
         return ArticlePreview::fail("invalid url");
     }
     if is_google_news_url(url) {
@@ -656,5 +741,66 @@ mod tests {
         assert!(cache_get("https://example.com/cache-test/24").is_some());
         let guard = cache().lock().unwrap();
         assert!(guard.0.len() <= CACHE_MAX);
+    }
+}
+
+#[cfg(test)]
+mod preview_url_policy_tests {
+    use super::*;
+
+    #[test]
+    fn only_https_public_targets_are_allowed() {
+        for ok in [
+            "https://www.yna.co.kr/view/AKR1",
+            "https://example.com:443/a",
+            "https://8.8.8.8/",
+            "https://[2606:4700::1111]/",
+        ] {
+            assert!(preview_url_allowed(ok), "{ok}");
+        }
+        for bad in [
+            "http://www.yna.co.kr/view/AKR1",
+            "ftp://example.com/",
+            "https://localhost/",
+            "https://LOCALHOST./x",
+            "https://foo.localhost/",
+            "https://127.0.0.1/",
+            "https://127.1.2.3:8443/",
+            "https://10.0.0.1/",
+            "https://172.16.5.4/",
+            "https://192.168.0.1/",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://0.0.0.0/",
+            "https://100.64.0.1/",
+            "https://[::1]/",
+            "https://[::]/x",
+            "https://[fe80::1]/",
+            "https://[fd00::1]/",
+            "https://[::ffff:127.0.0.1]/",
+            "https://[::ffff:10.0.0.1]/",
+            "not a url",
+        ] {
+            assert!(!preview_url_allowed(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn redirect_decision_blocks_downgrade_private_and_too_many() {
+        assert_eq!(redirect_decision("https://a.example/x", 1), RedirectDecision::Follow);
+        assert_eq!(redirect_decision("https://a.example/x", MAX_REDIRECTS), RedirectDecision::Follow);
+        assert_eq!(redirect_decision("https://a.example/x", MAX_REDIRECTS + 1), RedirectDecision::TooMany);
+        assert_eq!(redirect_decision("http://a.example/x", 1), RedirectDecision::Blocked);
+        assert_eq!(redirect_decision("https://127.0.0.1/x", 1), RedirectDecision::Blocked);
+    }
+
+    #[test]
+    fn plain_http_initial_url_is_rejected_without_network() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let v = rt.block_on(get_article_preview("http://example.com/article"));
+        assert!(!v.ok);
+        assert_eq!(v.reason, "invalid url");
+        let v2 = rt.block_on(get_article_preview("https://192.168.0.10/article"));
+        assert!(!v2.ok);
+        assert_eq!(v2.reason, "invalid url");
     }
 }

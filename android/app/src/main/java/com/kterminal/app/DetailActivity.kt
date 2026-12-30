@@ -169,9 +169,10 @@ class DetailActivity : AppCompatActivity() {
         btnDetailLensDetail.setOnClickListener(openDetailLensPopup)
         btnDetailLensSource.setOnClickListener {
             val preset = detailLensPresets.getOrNull(detailLensIndex) ?: return@setOnClickListener
-            if (preset.sourceUrl.isNotEmpty()) {
+            val sourceUrl = ExternalLink.httpsOnly(preset.sourceUrl)
+            if (sourceUrl != null) {
                 try {
-                    startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(preset.sourceUrl)))
+                    startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(sourceUrl)))
                 } catch (_: Exception) {
                 }
             }

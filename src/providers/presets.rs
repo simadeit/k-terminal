@@ -10,6 +10,8 @@ const EMBEDDED_PRESETS_JSON: &str = include_str!("presets_fallback.json");
 const CACHE_TTL_SECS: i64 = 600;
 const MAX_AGE_DAYS: i64 = 30;
 const STALE_AGE_DAYS: i64 = 7;
+/// 원격 프리셋 개수 상한 (P3-2). 현재 원격 피드는 6개.
+const MAX_REMOTE_PRESETS: usize = 200;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PriceLevel {
@@ -164,6 +166,12 @@ pub fn parse_or_fallback_json(raw_json: &str) -> PresetFeed {
     }
 }
 
+/// 원격 피드의 프리셋 개수를 상한까지 잘라 과도한 목록 렌더링을 막는다.
+fn cap_preset_count(mut feed: PresetFeed) -> PresetFeed {
+    feed.presets.truncate(MAX_REMOTE_PRESETS);
+    feed
+}
+
 /// Apply ticker normalization and freshness calculation (age_days, stale, >30d filtering).
 pub fn finalize_feed(mut feed: PresetFeed, now_ts: i64) -> PresetFeed {
     let mut active = Vec::with_capacity(feed.presets.len());
@@ -221,9 +229,10 @@ pub async fn fetch_preset_feed(client: &reqwest::Client) -> PresetFeed {
                     .get("etag")
                     .and_then(|v| v.to_str().ok())
                     .map(|s| s.to_string());
-                match resp.text().await {
+                match super::body_limit::read_body_capped(resp, super::body_limit::MAX_PRESETS_BYTES).await {
                     Ok(body) => match serde_json::from_str::<PresetFeed>(&body) {
                         Ok(feed) if !feed.presets.is_empty() => {
+                            let feed = cap_preset_count(feed);
                             let mut guard =
                                 cache_lock().lock().unwrap_or_else(|e| e.into_inner());
                             guard.etag = new_etag;
@@ -356,5 +365,19 @@ mod tests {
             REMOTE_PRESETS_URL,
             "https://raw.githubusercontent.com/simadeit/k-terminal/presets-data/presets/latest.json"
         );
+    }
+}
+
+#[cfg(test)]
+mod preset_count_tests {
+    use super::*;
+
+    #[test]
+    fn remote_preset_count_is_capped() {
+        let mut feed = load_embedded_feed();
+        let one = feed.presets[0].clone();
+        feed.presets = vec![one; MAX_REMOTE_PRESETS + 25];
+        let capped = cap_preset_count(feed);
+        assert_eq!(capped.presets.len(), MAX_REMOTE_PRESETS);
     }
 }
